@@ -1,7 +1,7 @@
 # EEG Epilepsy Diagnosis - Pattern Recognition Project
 
 Classifying EEG signals into 5 classes (A-E) from the Bonn epilepsy dataset using hand-crafted features and classical classifiers.
-Pattern Recognition course project, Monsoon 2026, IIIT Sri City.
+
 
 ## Files
 
@@ -9,11 +9,10 @@ Pattern Recognition course project, Monsoon 2026, IIIT Sri City.
 - `report/` - project report (PDF)
 - `figures/` - result plots
 
-## How to run
 
-1. Download `EEG_Signal.csv` from [Kaggle](https://www.kaggle.com/datasets/peimandaii/epilepsy-diagnosis-dataset).
-2. Put it in the same folder as `Main.m`.
-3. Run `Main` in MATLAB (needs the Statistics and Machine Learning Toolbox; Deep Learning Toolbox is optional, only for the CNN).
+
+ `EEG_Signal.csv` from [Kaggle](https://www.kaggle.com/datasets/peimandaii/epilepsy-diagnosis-dataset).
+  MATLAB needs the Statistics and Machine Learning Toolbox; Deep Learning Toolbox.
 
 ## Result
 
