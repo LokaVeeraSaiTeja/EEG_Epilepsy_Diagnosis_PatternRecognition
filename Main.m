@@ -1,19 +1,18 @@
-
-% Epilepsy diagnosis from EEG signals 
-
+% Main.m
 
 clc; clear; close all;
 rng(42);
 tic;
 
-%% Values Taken
-fs      = 173.61;   % sampling rate 
+%% Settings
+fs      = 173.61;   % sampling rate in Hz
 winLen  = 1024;     % window length in samples 
-winStep = 512;      
+winStep = 512;      % 50% overlap, gives 7 windows per recording
 nFolds  = 5;        % k-fold cross validation
-nSelect = 30;       
-runCNN  = true;     % CNN 
-%% Loading the data
+nSelect = 30;       % how many features mRMR keeps
+runCNN  = false;    % old CNN call inside the main loop 
+
+%% Load the data
 fprintf('Loading data...\n');
 csvFile = 'EEG_Signal.csv';
 if ~isfile(csvFile)
@@ -28,7 +27,7 @@ T = readtable(csvFile);
 
 sig = double(T.Signal);
 lab = string(T.Labels);
-id  = string(T.idPerson);   
+id  = string(T.idPerson);   % recording id, e.g. Z092
 
 % put each recording in one row
 [ids, firstRow, recIdx] = unique(id, 'stable');
@@ -79,7 +78,7 @@ f1     = zeros(nS, nM, nFolds);
 prec   = zeros(nS, nM, nClass, nFolds);
 recall = zeros(nS, nM, nClass, nFolds);
 CM     = zeros(nClass, nClass, nS, nM);
-pred   = cell(nS, nM);              
+pred   = cell(nS, nM);              % saved predictions, used for voting later
 pickCount = zeros(1, size(F,2));    % how often mRMR picked each feature
 cnnAcc = nan(1, nFolds);
 cnnF1  = nan(1, nFolds);
@@ -92,6 +91,18 @@ end
 
 fold  = makeFolds(yRec, nFolds, 101);   % fold of each recording
 foldW = fold(rec);                      % fold of each window
+
+% pseudo-subject (block-wise) folds: contiguous blocks of file numbers within each class.
+% The CSV has recording ids, not patient ids, so neighbouring files are assumed to come
+% from the same person (see limitations in the report).
+foldL = zeros(nRec,1);
+for c = 1:nClass
+    idx = find(yRec == classes{c});
+    [~, o] = sort(ids(idx));            % sort by file id (Z001, Z002, ...)
+    idx = idx(o);
+    foldL(idx) = ceil((1:numel(idx))' / (numel(idx)/nFolds));
+end
+foldLW = foldL(rec);
 
 for k = 1:nFolds
     tr = foldW ~= k;
@@ -148,7 +159,7 @@ fprintf('\nResults (mean ± std over %d folds, in %%)\n', nFolds);
 rows = {};
 for s = 1:nS
     for m = 1:nM
-        rows(end+1,:) = {setNames{s}, clfNames{m}, pm(acc(s,m,:)), pm(f1(s,m,:))}; 
+        rows(end+1,:) = {setNames{s}, clfNames{m}, pm(acc(s,m,:)), pm(f1(s,m,:))}; %#ok<SAGROW>
     end
 end
 if any(~isnan(cnnF1))
@@ -287,14 +298,133 @@ ylabel('Macro-F1 (%)');
 title('Longer windows give better results');
 grid on;
 
+%% block-wise evaluation (hold out a pseudo-subject block) and performance loss
+fprintf('\nBlock-wise CV (pseudo-subject) evaluation, all classical models:\n');
+accL = zeros(nS, nM, nFolds);
+f1L  = zeros(nS, nM, nFolds);
+for s = 1:nS
+    for m = 1:nM
+        for k = 1:nFolds
+            r = runModel(setNames{s}, clfNames{m}, X, F, y, foldLW ~= k, foldLW == k, nSelect, classes);
+            accL(s,m,k) = r.acc;
+            f1L(s,m,k)  = r.f1;
+        end
+        fprintf('  %-14s %-12s Block-CV macro-F1 %s %%\n', setNames{s}, clfNames{m}, pm(f1L(s,m,:)));
+    end
+end
+
+rows = {};
+for s = 1:nS
+    for m = 1:nM
+        rows(end+1,:) = {setNames{s}, clfNames{m}, 100*mean(f1(s,m,:)), 100*mean(f1L(s,m,:)), ...
+                         100*(mean(f1(s,m,:)) - mean(f1L(s,m,:)))}; %#ok<SAGROW>
+    end
+end
+lossTable = cell2table(rows, 'VariableNames', {'Features','Classifier','F1_RandomCV','F1_BlockCV','Loss'});
+disp(lossTable)
+writetable(lossTable, 'loso_loss.csv');
+
+newFig('Loss under Block-CV');
+bar([100*mean(f1(bs,:,:),3); 100*mean(f1L(bs,:,:),3)]');
+set(gca, 'XTickLabel', clfNames);
+ylabel('Macro-F1 (%)');
+ylim([0 100]);
+legend({'Random recording CV','Block-wise CV (pseudo-subject)'}, 'Location', 'southwest');
+title(['Performance drop under Block-CV (' setNames{bs} ')']);
+grid on;
+
+% per-class results under Block-CV for the best model (which classes lose most)
+fprintf('Per-class results under Block-CV, best model (%s + %s):\n', setNames{bs}, clfNames{bm});
+pL = zeros(nClass, nFolds);
+rL = pL;
+for k = 1:nFolds
+    r = runModel(setNames{bs}, clfNames{bm}, X, F, y, foldLW ~= k, foldLW == k, nSelect, classes);
+    pL(:,k) = r.prec;
+    rL(:,k) = r.rec;
+end
+disp(classTable(pL, rL, classes))
+
+%% Time-series deep learning (1-D CNN and CNN-BiLSTM) under random CV and Block-CV
+% Set maxEpochs lower (e.g. 10) if the run is too slow.
+maxEpochs = 20;
+dlNames = {'1-D CNN','CNN-BiLSTM'};
+dlF1  = nan(2, 2, nFolds);   % model x (random, Block-CV) x fold
+dlAcc = nan(2, 2, nFolds);
+if ~isempty(which('trainNetwork'))
+    fprintf('\nTime-series deep learning:\n');
+    splits = {foldW, foldLW};
+    for sp = 1:2
+        fw = splits{sp};
+        for k = 1:nFolds
+            tr = fw ~= k;
+            te = fw == k;
+            try
+                yp = trainCNN(X(tr,:), y(tr), X(te,:), maxEpochs);
+                r  = getScores(y(te), yp, classes);
+                dlF1(1,sp,k) = r.f1;
+                dlAcc(1,sp,k) = r.acc;
+                yp = trainLSTM(X(tr,:), y(tr), X(te,:), maxEpochs);
+                r  = getScores(y(te), yp, classes);
+                dlF1(2,sp,k) = r.f1;
+                dlAcc(2,sp,k) = r.acc;
+            catch e
+                fprintf('DL skipped: %s\n', e.message);
+            end
+            fprintf('  split %d, fold %d done\n', sp, k);
+        end
+    end
+    for d = 1:2
+        fprintf('  %-11s random CV %s %% | Block-CV %s %% (macro-F1)\n', dlNames{d}, ...
+            pm(dlF1(d,1,:)), pm(dlF1(d,2,:)));
+    end
+else
+    fprintf('Deep Learning Toolbox not found, skipping DL\n');
+end
+
+%% Final comparison: classical vs deep learning, random CV vs Block-CV
+rows = {};
+meanF1L = mean(f1L, 3);
+[~, bestL] = max(meanF1L(:));
+[bsL, bmL] = ind2sub(size(meanF1L), bestL);
+rows(end+1,:) = {sprintf('%s + %s', setNames{bs}, clfNames{bm}), pm(f1(bs,bm,:)), pm(f1L(bs,bm,:)), ...
+                 100*(mean(f1(bs,bm,:)) - mean(f1L(bs,bm,:)))};
+if any(~isnan(dlF1(:)))
+    for d = 1:2
+        rows(end+1,:) = {dlNames{d}, pm(dlF1(d,1,:)), pm(dlF1(d,2,:)), ...
+                         100*(mean(dlF1(d,1,:), 'omitnan') - mean(dlF1(d,2,:), 'omitnan'))}; %#ok<SAGROW>
+    end
+end
+finalTable = cell2table(rows, 'VariableNames', {'Model','MacroF1_RandomCV','MacroF1_BlockCV','Loss_points'});
+fprintf('\nFinal comparison (macro-F1, mean ± std over folds):\n');
+disp(finalTable)
+writetable(finalTable, 'final_comparison.csv');
+fprintf('Best model under Block-CV (classical): %s + %s (macro-F1 %s %%)\n', ...
+    setNames{bsL}, clfNames{bmL}, pm(f1L(bsL,bmL,:)));
+
+if any(~isnan(dlF1(:)))
+    newFig('Classical vs deep learning');
+    vals = [100*mean(f1(bs,bm,:),3), 100*mean(f1L(bs,bm,:),3); ...
+        100*mean(dlF1(1,:,:),3,'omitnan'); ...
+        100*mean(dlF1(2,:,:),3,'omitnan')];
+    bar(vals);
+    set(gca, 'XTickLabel', {sprintf('%s+%s', setNames{bs}, clfNames{bm}), dlNames{1}, dlNames{2}}, ...
+        'TickLabelInterpreter', 'none');
+    ylabel('Macro-F1 (%)');
+    ylim([0 100]);
+    legend({'Random recording CV','Block-wise CV (pseudo-subject)'}, 'Location', 'southwest');
+    title('Classical vs time-series deep learning');
+    grid on;
+end
+
 %% Save
 save('results.mat', 'resultTable', 'acc', 'f1', 'prec', 'recall', 'CM', 'featNames', ...
-     'pickCount', 'cnnAcc', 'cnnF1', 'vAcc', 'vF1', 'leakAcc', 'leakF1', 'wlF1', 'lens');
-fprintf('\nSaved results.mat and results_summary.csv\n');
+     'pickCount', 'cnnAcc', 'cnnF1', 'vAcc', 'vF1', 'leakAcc', 'leakF1', 'wlF1', 'lens', ...
+     'foldL', 'f1L', 'accL', 'lossTable', 'dlF1', 'dlAcc', 'finalTable');
+fprintf('\nSaved results.mat, results_summary.csv, loso_loss.csv and final_comparison.csv\n');
 fprintf('Total time: %.1f min\n', toc/60);
 
 
-%% Functions
+%% ----- Functions -----
 
 function [X, y, rec] = makeWindows(S, yRec, len, step)
 % cut every recording into windows (step = how far the window moves)
@@ -384,21 +514,21 @@ for b = 1:6
     names = [names, strcat(bandNames{b}, {'_MeanAbs','_Std','_LogEnergy','_RelEnergy','_Skew','_Kurt'})]; %#ok<AGROW>
 end
 
-% band power ratios 
+% band power ratios (3)
 F = [F, log((BP(:,1) + eps) ./ (BP(:,3) + eps)), log((BP(:,2) + eps) ./ (BP(:,3) + eps)), ...
      log((BP(:,1) + BP(:,2) + eps) ./ (BP(:,3) + BP(:,4) + eps))];
 names = [names, {'LogRatio_DeltaAlpha','LogRatio_ThetaAlpha','LogRatio_SlowFast'}];
 
-% amplitude spread 
+% amplitude spread (3)
 q = prctile(W, [5 25 50 75 95], 2);
 F = [F, q(:,5) - q(:,1), q(:,4) - q(:,2), q(:,3) - mean(W,2)];
 names = [names, {'Range5to95','IQR','MedianMinusMean'}];
 
-% permutation entropy 
+% permutation entropy (2)
 F = [F, permEntropy(W, 3), permEntropy(W, 4)];
 names = [names, {'PermEntropy3','PermEntropy4'}];
 
-% autocorrelation 
+% autocorrelation (5)
 F = [F, acfFeatures(Wc)];
 names = [names, {'ACF_lag1','ACF_lag5','ACF_lag10','ACF_lag20','ACF_firstZero'}];
 end
@@ -533,7 +663,8 @@ mdl = trainModel(clfName, A, y(tr));
 r = getScores(y(te), predict(mdl, B), classes);
 end
 
-function yp = trainCNN(Xtr, ytr, Xte)
+function yp = trainCNN(Xtr, ytr, Xte, maxEpochs)
+if nargin < 4, maxEpochs = 20; end
 % small 1-D CNN on the raw windows (only for comparison)
 mu = mean(Xtr(:));
 sd = std(Xtr(:));
@@ -558,10 +689,44 @@ layers = [
     fullyConnectedLayer(numel(categories(ytr)))
     softmaxLayer
     classificationLayer];
-opts = trainingOptions('adam', 'MaxEpochs', 20, 'MiniBatchSize', 64, 'InitialLearnRate', 1e-3, ...
+opts = trainingOptions('adam', 'MaxEpochs', maxEpochs, 'MiniBatchSize', 64, 'InitialLearnRate', 1e-3, ...
     'Shuffle', 'every-epoch', 'Verbose', false, 'Plots', 'none');
 net = trainNetwork(Xtr4, ytr, layers, opts);
 yp  = classify(net, Xte4);
+end
+
+function yp = trainLSTM(Xtr, ytr, Xte, maxEpochs)
+% CNN + BiLSTM on the raw time series (sequence model)
+if nargin < 4, maxEpochs = 20; end
+mu = mean(Xtr(:));
+sd = std(Xtr(:));
+Ctr = cell(size(Xtr,1), 1);
+for i = 1:size(Xtr,1)
+    Ctr{i} = (Xtr(i,:) - mu) / sd;      % 1 x L : one channel, L time steps
+end
+Cte = cell(size(Xte,1), 1);
+for i = 1:size(Xte,1)
+    Cte{i} = (Xte(i,:) - mu) / sd;
+end
+layers = [
+    sequenceInputLayer(1, 'Normalization', 'none')
+    convolution1dLayer(7, 16, 'Padding', 'same')
+    batchNormalizationLayer
+    reluLayer
+    maxPooling1dLayer(4, 'Stride', 4)
+    convolution1dLayer(5, 32, 'Padding', 'same')
+    batchNormalizationLayer
+    reluLayer
+    maxPooling1dLayer(4, 'Stride', 4)
+    bilstmLayer(64, 'OutputMode', 'last')
+    dropoutLayer(0.3)
+    fullyConnectedLayer(numel(categories(ytr)))
+    softmaxLayer
+    classificationLayer];
+opts = trainingOptions('adam', 'MaxEpochs', maxEpochs, 'MiniBatchSize', 64, 'InitialLearnRate', 1e-3, ...
+    'Shuffle', 'every-epoch', 'Verbose', false, 'Plots', 'none');
+net = trainNetwork(Ctr, ytr, layers, opts);
+yp  = classify(net, Cte, 'MiniBatchSize', 64);
 end
 
 function r = getScores(yTrue, yPred, classes)
