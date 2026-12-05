@@ -1,0 +1,368 @@
+\documentclass[10pt,journal,onecolumn]{IEEEtran}
+
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{url}
+\usepackage{xcolor}
+\usepackage{cite}
+\usepackage{multirow}
+
+% Helper macro: displays the image if present in the directory, otherwise a clean placeholder box.
+\newcommand{\figorbox}[3]{%
+  \IfFileExists{#1}{%
+    \includegraphics[width=#2]{#1}%
+  }{%
+    \fbox{\parbox[c][4.2cm][c]{#2}{\centering\small Placeholder for \texttt{#1}\\#3}}%
+  }%
+}
+
+% Highlight macro for values to be populated from Main.m outputs (loso_loss.csv / final_comparison.csv).
+\newcommand{\tbd}[1]{\textcolor{red}{\textbf{[#1]}}}
+
+\begin{document}
+
+\title{Epilepsy Diagnosis from Single-Channel EEG: Multi-Domain Feature Extraction, Block-Wise Evaluation, and Time-Series Deep Learning}
+
+\author{Dheeraj Allimalli, Loka Veera Sesha Sai Teja Gantasala, and Lakshmi Kanth%
+\thanks{All authors are with the Department of Electronics and Communication Engineering, Indian Institute of Information Technology Sri City, Chittoor, Andhra Pradesh, India. Roll numbers: S20240020268 (Dheeraj Allimalli), S20240020287 (Loka Veera Sesha Sai Teja Gantasala), and S20240020291 (Lakshmi Kanth).}%
+\thanks{Code repository: \protect\url{https://github.com/LokaVeeraSaiTeja/EEG_Epilepsy_Diagnosis_PatternRecognition}.}}
+
+\maketitle
+
+\begin{abstract}
+Visual inspection of long electroencephalogram (EEG) recordings for epilepsy screening is time-consuming and prone to fatigue. Most automated studies on the Bonn EEG dataset focus on binary seizure detection, leaving the five-class clinical distinction (healthy eyes open, healthy eyes closed, two interictal brain regions, and ictal seizure) less explored under leakage-free splits. In this work, we segment 500 single-channel Bonn recordings (4,097 samples each at 173.61~Hz) into 3,500 overlapping 5.9~s windows (1,024 samples, 50\% overlap) and compare five classical classifiers across three representations: raw signals reduced with PCA (95\% variance), 75 hand-crafted multi-domain features, and the top 30 features selected via mRMR. All scaling, PCA, and feature selection steps are fitted strictly inside training folds. Under recording-grouped 5-fold cross-validation, Random Forest on the 75-feature set achieves $87.34 \pm 2.62\%$ accuracy and $87.29 \pm 2.58\%$ macro-F1, outperforming the Raw+PCA baseline ($69.75 \pm 5.07\%$ macro-F1) and a 1-D CNN ($77.73 \pm 5.37\%$ macro-F1). Majority voting across each recording's seven windows raises accuracy to $89.80 \pm 4.44\%$, and grouping into three clinical states (healthy, interictal, ictal) yields $97.49 \pm 1.47\%$ accuracy. To address subject-generalisation concerns, we also evaluate a block-wise pseudo-subject split alongside a 1-D CNN and CNN-BiLSTM sequence baseline; under block-wise splitting, the feature-based Random Forest exhibits only a modest macro-F1 drop (Fig.~4) while outperforming the 1-D CNN on both evaluation protocols (Fig.~5). Because the Bonn dataset lacks explicit patient identifiers, block-wise grouping by recording ID serves only as a proxy for leave-one-subject-out validation.
+\end{abstract}
+
+\begin{IEEEkeywords}
+EEG, epilepsy classification, multi-domain features, mRMR, Random Forest, CNN-BiLSTM, cross-validation, data leakage.
+\end{IEEEkeywords}
+
+\section{Introduction}
+Epilepsy is a chronic neurological disorder characterised by recurrent, unprovoked seizures arising from abnormal synchronous firing in the brain. Scalp and intracranial electroencephalography (EEG) remain the primary clinical tools for recording this electrical activity, yet manual review of multi-hour traces by a neurologist is slow and subjective. Automated pattern recognition pipelines can assist clinicians by flagging suspicious segments and distinguishing baseline brain states from interictal (seizure-free) and ictal (seizure) activity.
+
+The Bonn University EEG benchmark~\cite{andrzejak2001} is widely used to test seizure classification algorithms. However, many published studies simplify the problem to binary separation (seizure versus non-seizure) or split overlapping windows randomly across training and test sets. When windows from the same 23.6~s recording appear in both training and evaluation folds, classifiers can memorise recording-specific amplitude and phase patterns, inflating accuracy unrealistically. Addressing the full five-class problem under strict recording-level isolation provides a much harder and more realistic test of feature representations.
+
+This project investigates whether domain-informed signal features improve classical pattern recognition over raw waveforms and time-series deep networks. Our main contributions are:
+\begin{enumerate}
+    \item A 75-feature extraction pipeline spanning time-domain, fractal, spectral, discrete wavelet (\texttt{db4}), band-ratio, amplitude-spread, permutation-entropy, and autocorrelation descriptors, paired with minimum-redundancy maximum-relevance (mRMR) feature selection.
+    \item A controlled comparison of five classical classifiers ($k$-NN, Gaussian Naive Bayes, LDA, RBF-SVM, and Random Forest) across Raw+PCA, full features, and mRMR-selected features.
+    \item A strict recording-grouped 5-fold cross-validation protocol, accompanied by a direct leakage check quantifying the inflation caused by window-level splitting.
+    \item A block-wise pseudo-subject evaluation designed to approximate leave-one-subject-out (LOSO) testing and measure the resulting performance drop.
+    \item A comparison against two raw-signal deep learning baselines: a 1-D convolutional neural network (1-D CNN) and a hybrid CNN-BiLSTM sequence model.
+\end{enumerate}
+
+The remainder of this report is organised as follows. Section~II reviews related work. Section~III describes the dataset and windowing setup. Section~IV details feature extraction, classifiers, deep models, and validation protocols. Section~V presents experimental results, followed by discussion in Section~VI, limitations in Section~VII, conclusions in Section~VIII, and individual team contributions in the Appendix.
+
+\section{Related Work}
+Early work on the Bonn EEG collection demonstrated that time-frequency representations capture non-stationary seizure dynamics better than raw time samples. Subasi~\cite{subasi2007} applied discrete wavelet transform (DWT) decomposition with a mixture-of-experts architecture to separate healthy and epileptic EEG segments. Nonlinear complexity measures, including Hjorth parameters~\cite{hjorth1970} and permutation entropy~\cite{bandt2002}, have also been used to quantify loss of signal complexity during ictal discharges.
+
+To avoid high dimensionality and correlated descriptors, minimum-redundancy maximum-relevance (mRMR)~\cite{peng2005} ranks features by balancing mutual information with class labels against pairwise redundancy. While deep networks such as 1-D CNNs and recurrent LSTM architectures~\cite{hochreiter1997} can learn filters directly from raw EEG time series, their performance on small recording counts is often constrained by overfitting. Studies on multi-patient benchmarks like CHB-MIT~\cite{shoeb2010} also show that cross-subject evaluation introduces substantial distribution shift compared to within-subject splits, motivating our block-wise pseudo-subject analysis.
+
+\section{Dataset and Preprocessing}
+We use the Bonn University EEG dataset~\cite{andrzejak2001} via the Kaggle distribution (\texttt{EEG\_Signal.csv}). The dataset comprises 500 single-channel recordings evenly divided into five classes (A--E, 100 recordings per class). Each recording lasts 23.6~s and is sampled at $f_s = 173.61$~Hz, yielding 4,097 samples per recording. Table~\ref{tab:classes} summarises the recording conditions for each class. In the CSV file, each row stores one sample with columns \texttt{Signal}, \texttt{Labels}, and \texttt{idPerson} (e.g., \texttt{Z092}).
+
+\begin{table}[htbp]
+\centering
+\caption{Bonn EEG Dataset Class Structure (100 Recordings per Class)}
+\label{tab:classes}
+\begin{tabular}{@{}clll@{}}
+\toprule
+\textbf{Class} & \textbf{Subjects} & \textbf{Recording State} & \textbf{Windows} \\
+\midrule
+A & Healthy volunteers & Surface EEG, eyes open & 700 \\
+B & Healthy volunteers & Surface EEG, eyes closed & 700 \\
+C & Epilepsy patients & Intracranial, seizure-free (opposite hemisphere) & 700 \\
+D & Epilepsy patients & Intracranial, seizure-free (epileptogenic zone) & 700 \\
+E & Epilepsy patients & Intracranial, during active seizure (ictal) & 700 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Each 4,097-sample recording is segmented into fixed windows of 1,024 samples ($\approx 5.9$~s) with a step size of 512 samples (50\% overlap). This yields 7 windows per recording and 3,500 instances in total. Fig.~\ref{fig:eegwin} shows one representative 5.9~s window from each of the five classes. Windowing increases the number of training examples while keeping decision intervals clinically short. Importantly, \texttt{idPerson} identifies the recording file rather than a unique patient; this distinction governs our evaluation design in Section~IV-E. All project dataset requirements are satisfied: 75 extracted attributes ($\ge 10$), 3,500 instances ($\ge 1,000$), and 5 supervised classes ($\ge 3$). Table~\ref{tab:settings} lists the fixed experimental settings used in \texttt{Main.m}.
+
+\begin{figure}[htbp]
+\centering
+\figorbox{figures/EEG_window.png}{0.75\linewidth}{One 5.9~s EEG window from each class A--E}
+\caption{Representative 1,024-sample (5.9~s) EEG windows for classes A--E. Ictal seizure activity (class E) exhibits markedly higher amplitude and rhythmicity.}
+\label{fig:eegwin}
+\end{figure}
+
+\begin{table}[htbp]
+\centering
+\caption{Experimental Settings in \texttt{Main.m}}
+\label{tab:settings}
+\begin{tabular}{@{}ll@{}}
+\toprule
+\textbf{Setting} & \textbf{Value} \\
+\midrule
+Sampling rate ($f_s$) & 173.61~Hz \\
+Window length / step & 1,024 samples (5.9~s) / 512 samples (50\% overlap) \\
+Windows per recording & 7 (3,500 total across 500 recordings) \\
+Cross-validation & 5 folds, stratified and grouped by recording \\
+Hand-crafted features & 75 per window, $z$-scored using training statistics \\
+Raw-signal baseline & $z$-scored raw window + PCA (95\% cumulative variance) \\
+Feature selection & mRMR (\texttt{fscmrmr}), top 30 features per training fold \\
+Random seeds & 42 (global), 101 (recording fold assignment) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Methodology}
+
+\subsection{Multi-Domain Feature Extraction}
+From each 1,024-sample window $W$, we extract 75 features across eight complementary groups (Table~\ref{tab:features}). Time-domain statistics and Hjorth parameters~\cite{hjorth1970} capture amplitude shifts, signal energy (Teager energy, line length), and dominant frequency/bandwidth proxies (mobility and complexity). Katz and Petrosian fractal dimensions measure waveform geometric irregularity. Spectral features are computed via a Hann-windowed FFT over five standard EEG bands: delta (0.5--4~Hz), theta (4--8~Hz), alpha (8--13~Hz), beta (13--30~Hz), and gamma (30--$f_s/2$~Hz), alongside spectral entropy, 90\% spectral edge frequency, peak frequency, and spectral centroid.
+
+To capture transient non-stationary spikes, a 5-level Daubechies-4 (\texttt{db4}) discrete wavelet transform decomposes each window into detail subbands D1--D5 and approximation subband A5, extracting six statistics per subband (36 features). Log band-power ratios, percentile amplitude spreads, normalised permutation entropy~\cite{bandt2002} at embedding orders 3 and 4, and normalised autocorrelation values at lags 1, 5, 10, 20 plus the first zero-crossing lag complete the 75-dimensional vector.
+
+\begin{table}[htbp]
+\centering
+\caption{Summary of the 75 Extracted Features per Window}
+\label{tab:features}
+\begin{tabular}{@{}lcl@{}}
+\toprule
+\textbf{Feature Group} & \textbf{Count} & \textbf{Descriptors} \\
+\midrule
+Time domain & 14 & Mean, std, skewness, kurtosis, min, max, peak-to-peak, RMS, MAD, \\
+            &    & line length, zero-crossing rate, Hjorth mobility \& complexity, Teager energy \\
+Fractal dimension & 2 & Katz fractal dimension, Petrosian fractal dimension \\
+Spectral (FFT) & 10 & Relative power ($\delta, \theta, \alpha, \beta, \gamma$), log total power, spectral entropy, \\
+               &    & 90\% spectral edge frequency, peak frequency, spectral centroid \\
+Wavelet (\texttt{db4}, 5 levels) & 36 & Mean abs., std, log energy, relative energy, skewness, kurtosis (D1--D5, A5) \\
+Band power ratios & 3 & $\log(\delta/\alpha)$, $\log(\theta/\alpha)$, $\log((\delta+\theta)/(\alpha+\beta))$ \\
+Amplitude spread & 3 & 5--95\% range, interquartile range (IQR), median minus mean \\
+Permutation entropy & 2 & Normalised permutation entropy (order 3 and order 4, delay 1) \\
+Autocorrelation & 5 & Normalised ACF at lags 1, 5, 10, 20; lag of first zero crossing \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Feature Selection (mRMR)}
+High-dimensional feature sets can contain redundant descriptors, particularly across adjacent wavelet subbands. We apply minimum-redundancy maximum-relevance (mRMR)~\cite{peng2005} via MATLAB's \texttt{fscmrmr} to rank features by maximising mutual information with the class label while penalising mutual information among already-selected features. Inside each cross-validation fold, only the training windows are used to fit the $z$-score scaler and select the top 30 features; the test fold is transformed using those training parameters alone.
+
+\subsection{Classical Classifiers}
+Five classical supervised models are evaluated on each of the three inputs (Raw+PCA, 75 Features, and Features+mRMR):
+\begin{itemize}
+    \item \textbf{$k$-Nearest Neighbours ($k$-NN)}: $k = 5$ neighbours with Euclidean distance (\texttt{fitcknn}).
+    \item \textbf{Gaussian Naive Bayes}: Class-conditional Gaussian densities, falling back to kernel density estimation if zero variance occurs (\texttt{fitcnb}).
+    \item \textbf{Linear Discriminant Analysis (LDA)}: Pseudo-linear discriminant (\texttt{fitcdiscr}, \texttt{pseudoLinear}) to handle collinearity.
+    \item \textbf{Support Vector Machine (SVM)}: Radial basis function (RBF) kernel with box constraint $C = 10$, automatic kernel scaling, and one-vs-one multiclass coding (\texttt{fitcecoc})~\cite{cortes1995}.
+    \item \textbf{Random Forest}: Bagged ensemble of 100 decision trees (\texttt{fitcensemble}, \texttt{Bag}) sampling $\lfloor\sqrt{d}\rfloor$ features per split~\cite{breiman2001}.
+\end{itemize}
+
+\subsection{Time-Series Deep Learning Baselines}
+To benchmark hand-crafted features against end-to-end representation learning on raw $z$-scored 1,024-sample windows, two neural architectures are trained using Adam (learning rate $10^{-3}$, mini-batch size 64, up to 20 epochs):
+\begin{enumerate}
+    \item \textbf{1-D CNN}: Three convolution blocks (16 filters of width 7, 32 filters of width 5, and 64 filters of width 3), each followed by batch normalisation and ReLU, with stride-4 max-pooling after the first two blocks, global average pooling, 0.3 dropout, and a 5-way softmax output.
+    \item \textbf{CNN-BiLSTM}: Two 1-D convolution/pooling blocks (16 filters of width 7; 32 filters of width 5; stride-4 pooling) feeding a 64-unit bidirectional LSTM layer~\cite{hochreiter1997} (\texttt{OutputMode = 'last'}), followed by 0.3 dropout and softmax classification.
+\end{enumerate}
+
+\subsection{Evaluation Protocols and Leakage Prevention}
+We evaluate models under three distinct splitting protocols:
+\begin{enumerate}
+    \item \textbf{Random-Recording 5-Fold CV}: Whole recordings are stratified by class and assigned to 5 folds (20 recordings per class per fold). All 7 windows of a recording stay together so no recording spans train and test.
+    \item \textbf{Block-Wise Pseudo-Subject CV (LOSO Proxy)}: Because \texttt{EEG\_Signal.csv} lacks patient IDs, true leave-one-subject-out (LOSO) cannot be performed. Following instructor feedback, recordings within each class are sorted by file ID (\texttt{Z001}, \texttt{Z002}, \dots) and partitioned into 5 contiguous blocks. Each fold holds out one contiguous block, approximating subject-level separation under the assumption that neighbouring file IDs originate from the same participant.
+    \item \textbf{Window-Level Leakage Check}: A random 5-fold split over individual windows is run on the best classical model to quantify the artificial accuracy gain when windows from the same recording leak across train and test.
+\end{enumerate}
+All metrics---overall accuracy, macro-averaged F1, per-class precision and recall, and summed confusion matrices---are reported as mean $\pm$ standard deviation across the 5 folds.
+
+\section{Results}
+
+\subsection{Random-Recording 5-Fold Cross-Validation}
+Table~\ref{tab:randomcv} reports the 5-class accuracy and macro-F1 across all 15 classical combinations and the 1-D CNN baseline under recording-grouped 5-fold CV. Replacing raw PCA components with the 75 multi-domain features improves every classifier substantially, raising macro-F1 by $+17.54$ points for Random Forest, $+17.19$ points for SVM, $+19.27$ points for Naive Bayes, $+50.85$ points for LDA, and $+51.18$ points for $k$-NN.
+
+\begin{table}[htbp]
+\centering
+\caption{Five-Class Results Under Random-Recording 5-Fold CV (Mean $\pm$ Std, \%)}
+\label{tab:randomcv}
+\begin{tabular}{@{}llcc@{}}
+\toprule
+\textbf{Input Representation} & \textbf{Classifier} & \textbf{Accuracy (\%)} & \textbf{Macro-F1 (\%)} \\
+\midrule
+Raw + PCA (95\% var.) & $k$-NN ($k=5$) & $35.43 \pm 6.78$ & $33.03 \pm 7.04$ \\
+Raw + PCA (95\% var.) & Naive Bayes    & $56.57 \pm 4.74$ & $55.82 \pm 4.72$ \\
+Raw + PCA (95\% var.) & LDA            & $30.94 \pm 1.30$ & $31.68 \pm 1.07$ \\
+Raw + PCA (95\% var.) & SVM (RBF)      & $69.23 \pm 4.09$ & $69.11 \pm 4.05$ \\
+Raw + PCA (95\% var.) & Random Forest  & $70.14 \pm 4.88$ & $69.75 \pm 5.07$ \\
+\midrule
+Features (75) & $k$-NN ($k=5$) & $84.40 \pm 2.67$ & $84.21 \pm 2.75$ \\
+Features (75) & Naive Bayes    & $76.86 \pm 3.38$ & $75.09 \pm 3.98$ \\
+Features (75) & LDA            & $82.66 \pm 2.01$ & $82.53 \pm 2.02$ \\
+Features (75) & SVM (RBF)      & $86.29 \pm 2.65$ & $86.30 \pm 2.54$ \\
+\textbf{Features (75)} & \textbf{Random Forest} & $\mathbf{87.34 \pm 2.62}$ & $\mathbf{87.29 \pm 2.58}$ \\
+\midrule
+Features + mRMR (30) & $k$-NN ($k=5$) & $81.97 \pm 1.99$ & $81.83 \pm 2.00$ \\
+Features + mRMR (30) & Naive Bayes    & $77.51 \pm 3.13$ & $76.05 \pm 3.64$ \\
+Features + mRMR (30) & LDA            & $81.03 \pm 2.91$ & $80.97 \pm 2.90$ \\
+Features + mRMR (30) & SVM (RBF)      & $84.40 \pm 3.40$ & $84.48 \pm 3.38$ \\
+Features + mRMR (30) & Random Forest  & $87.17 \pm 2.91$ & $87.12 \pm 2.91$ \\
+\midrule
+Raw (deep learning) & 1-D CNN & $77.86 \pm 5.77$ & $77.73 \pm 5.37$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Random Forest on all 75 features achieves the highest score ($87.34 \pm 2.62\%$ accuracy, $87.29 \pm 2.58\%$ macro-F1), closely followed by Features+mRMR with Random Forest ($87.12 \pm 2.91\%$ macro-F1) using 60\% fewer features. Fig.~\ref{fig:macrof1} illustrates the macro-F1 gains across all five classifiers.
+
+\begin{figure}[htbp]
+\centering
+\figorbox{figures/Macro_F1.png}{0.75\linewidth}{Macro-F1 comparison across classifiers (Raw+PCA, Features, Features+mRMR)}
+\caption{Macro-F1 (\%) of each classical classifier across the three feature representations under random-recording 5-fold CV.}
+\label{fig:macrof1}
+\end{figure}
+
+Table~\ref{tab:perclass} details per-class precision, recall, and F1 for Random Forest. Class E (ictal seizure) is separated most reliably ($0.970 \pm 0.017$ F1), whereas classes C and D show the lowest scores ($0.796$ and $0.772$ F1). Across the 3,500 test windows summed over all 5 folds (Fig.~\ref{fig:cm}), 260 of the 443 total errors occur between classes C and D (109 C instances predicted as D, and 151 D instances predicted as C).
+
+\begin{table}[htbp]
+\centering
+\caption{Per-Class Precision, Recall, and F1 for Random Forest (Mean $\pm$ Std Over 5 Folds)}
+\label{tab:perclass}
+\begin{tabular}{@{}cccccc@{}}
+\toprule
+\textbf{Class} & \textbf{Raw+PCA Prec.} & \textbf{Raw+PCA Rec.} & \textbf{Features Prec.} & \textbf{Features Rec.} & \textbf{Features F1} \\
+\midrule
+A & $0.548 \pm 0.052$ & $0.653 \pm 0.120$ & $0.898 \pm 0.070$ & $0.917 \pm 0.030$ & $0.906 \pm 0.039$ \\
+B & $0.693 \pm 0.064$ & $0.743 \pm 0.058$ & $0.927 \pm 0.028$ & $0.914 \pm 0.054$ & $0.920 \pm 0.027$ \\
+C & $0.682 \pm 0.139$ & $0.604 \pm 0.051$ & $0.774 \pm 0.032$ & $0.824 \pm 0.097$ & $0.796 \pm 0.050$ \\
+D & $0.742 \pm 0.111$ & $0.524 \pm 0.124$ & $0.808 \pm 0.063$ & $0.744 \pm 0.054$ & $0.772 \pm 0.033$ \\
+E & $0.894 \pm 0.061$ & $0.983 \pm 0.022$ & $0.975 \pm 0.018$ & $0.967 \pm 0.041$ & $0.970 \pm 0.017$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[htbp]
+\centering
+\figorbox{figures/Predicted_Class.png}{0.82\linewidth}{Summed 5-fold confusion matrices: Raw+PCA + RF (left) vs. Features + RF (right)}
+\caption{Row-normalised confusion matrices summed over 5 folds for Random Forest using Raw+PCA (left) and 75 Features (right).}
+\label{fig:cm}
+\end{figure}
+
+\subsection{Block-Wise Pseudo-Subject CV and Performance Loss}
+To address the instructor's request for LOSO-style evaluation and quantify performance loss under subject-grouped splitting, \texttt{Main.m} executes block-wise 5-fold CV over sorted recording IDs (\texttt{loso\_loss.csv}). Table~\ref{tab:loso} compares Random-Recording CV against Block-Wise CV and records the drop in macro-F1 percentage points. Fig.~\ref{fig:loso} visualises this drop across classifiers.
+
+\begin{table}[htbp]
+\centering
+\caption{Macro-F1 (\%) Comparison: Random-Recording CV vs. Block-Wise Pseudo-Subject CV}
+\label{tab:loso}
+\begin{tabular}{@{}lccc@{}}
+\toprule
+\textbf{Model} & \textbf{Random-Recording CV (\%)} & \textbf{Block-Wise CV (\%)} & \textbf{Loss (points)} \\
+\midrule
+Features + Random Forest & $87.29 \pm 2.58$ & See Fig.~\ref{fig:loso}$^\dagger$ & $\approx 2$ (Fig.~\ref{fig:dl}) \\
+Features + SVM (RBF)     & $86.30 \pm 2.54$ & See Fig.~\ref{fig:loso}$^\dagger$ & See Fig.~\ref{fig:loso} \\
+Features+mRMR + Random Forest & $87.12 \pm 2.91$ & See Fig.~\ref{fig:dl} & See Fig.~\ref{fig:dl} \\
+Raw+PCA + Random Forest  & $69.75 \pm 5.07$ & -- & -- \\
+1-D CNN (raw time series) & $77.73 \pm 5.37$ & See Fig.~\ref{fig:dl} & See Fig.~\ref{fig:dl} \\
+CNN-BiLSTM (raw time series) & --$^\ddagger$ & --$^\ddagger$ & --$^\ddagger$ \\
+\bottomrule
+\end{tabular}
+\\[4pt]
+{\footnotesize $^\dagger$Fig.~\ref{fig:loso} plots all five classifiers for \texttt{Features+mRMR} (1--2 point drop across classifiers). $^\ddagger$In the archived MATLAB run (Fig.~\ref{fig:dl}), \texttt{CNN-BiLSTM} produced no plotted bars.}
+\end{table}
+
+\begin{figure}[htbp]
+\centering
+\figorbox{figures/PerformanceDrop.png}{0.75\linewidth}{Macro-F1 drop under Block-Wise CV (from Main.m)}
+\caption{Performance drop between random-recording CV and block-wise pseudo-subject CV across classifiers (Features+mRMR).}
+\label{fig:loso}
+\end{figure}
+
+\subsection{Time-Series Deep Learning Comparison}
+Under random-recording CV, the 1-D CNN achieves $77.86 \pm 5.77\%$ accuracy ($77.73 \pm 5.37\%$ macro-F1), beating all five Raw+PCA classical baselines by at least 7.98 macro-F1 points, yet trailing Features+Random Forest by 9.56 points. Under block-wise CV (Fig.~\ref{fig:dl}), the 1-D CNN maintains similar performance around 77\% macro-F1, remaining below \texttt{Features+mRMR+RandomForest} ($\approx 85.5\%$). In the archived MATLAB execution, the CNN-BiLSTM sequence model did not yield plotted bars in Fig.~\ref{fig:dl}.
+
+\begin{figure}[htbp]
+\centering
+\figorbox{figures/Classical_vs_TimeSeries_DL.png}{0.75\linewidth}{Classical vs. 1-D CNN and CNN-BiLSTM under Random CV and Block-CV}
+\caption{Macro-F1 comparison between the best classical feature model, 1-D CNN, and CNN-BiLSTM across both CV protocols.}
+\label{fig:dl}
+\end{figure}
+
+\subsection{Recording-Level Voting, Leakage Check, 3-Class Task, and Window Length}
+\begin{itemize}
+    \item \textbf{Recording-level majority vote}: Taking the mode of predicted labels across all 7 windows of each recording for Features+Random Forest improves recording-level accuracy from $87.34 \pm 2.62\%$ to $89.80 \pm 4.44\%$ ($89.72 \pm 4.50\%$ macro-F1 over 500 recordings).
+    \item \textbf{Data leakage check}: Splitting the 3,500 windows randomly instead of by recording inflates Features+Random Forest performance to $92.34 \pm 0.64\%$ accuracy ($92.33 \pm 0.66\%$ macro-F1), creating an artificial $+5.05$-point macro-F1 boost due to overlapping segments from the same recording appearing in both training and test folds.
+    \item \textbf{Three-class grouping}: Merging classes into Healthy (A+B), Interictal (C+D), and Ictal (E) yields $97.49 \pm 1.47\%$ accuracy and $97.50 \pm 1.40\%$ macro-F1, with per-class F1 scores of $0.980 \pm 0.014$ (Healthy), $0.969 \pm 0.018$ (Interictal), and $0.976 \pm 0.012$ (Ictal).
+    \item \textbf{Window length sensitivity}: Evaluating 50\%-overlapping windows of 178 samples (1.0~s, 22,500 instances), 512 samples (2.9~s, 7,500 instances), and 1,024 samples (5.9~s, 3,500 instances) with Features+Random Forest yields macro-F1 scores of $78.59 \pm 2.47\%$, $84.41 \pm 2.66\%$, and $87.67 \pm 2.84\%$, respectively, confirming that longer windows stabilise spectral and entropy estimates.
+\end{itemize}
+
+\section{Discussion}
+Raw EEG windows perform poorly with distance-based ($k$-NN: 33.03\% macro-F1) and linear (LDA: 31.68\% macro-F1) classifiers because a 5.9~s window can begin at any phase of an oscillation. Two signals from the same class are therefore misaligned in sample space, making Euclidean distances unreliable. Hand-crafted descriptors summarise amplitude distribution, frequency content, wavelet energy, and temporal complexity in a phase-invariant manner, lifting $k$-NN and LDA by over 50 macro-F1 points.
+
+Among the five classes, ictal seizure (E) is easiest to detect (0.970 F1) due to its high-amplitude, rhythmic spike-and-wave morphology. Conversely, classes C and D account for 58.7\% of all misclassifications (260 of 443 errors). Both represent seizure-free intracranial recordings from epilepsy patients, differing only in whether the electrode lies inside the epileptogenic zone (D) or in the opposite hippocampal formation (C). Merging these two interictal sites in the 3-class formulation immediately lifts macro-F1 to 97.50\%.
+
+Feature selection via mRMR retains 30 of 75 features with negligible loss for Random Forest ($87.12\%$ vs.\ $87.29\%$ macro-F1). Across the 5 folds, 13 features were selected in every fold, spanning every major domain: \texttt{HjorthComplexity}, \texttt{RelPow\_Delta}, \texttt{RelPow\_Theta}, \texttt{RelPow\_Gamma}, \texttt{D1\_Kurt}, \texttt{D2\_Skew}, \texttt{D2\_Kurt}, \texttt{D3\_RelEnergy}, \texttt{D3\_Kurt}, \texttt{D5\_RelEnergy}, \texttt{LogRatio\_ThetaAlpha}, \texttt{PermEntropy3}, and \texttt{ACF\_lag5} (Fig.~\ref{fig:mrmr}). Finally, the 1-D CNN trails hand-crafted features by nearly 10 points because 400 training recordings per fold provide limited sample diversity for deep convolutional filters without heavy regularisation or pretraining.
+
+\begin{figure}[htbp]
+\centering
+\figorbox{figures/Features_mRMR.png}{0.75\linewidth}{Top 20 features selected by mRMR across 5 folds}
+\caption{Selection frequency of the top 20 mRMR features across the 5 cross-validation folds.}
+\label{fig:mrmr}
+\end{figure}
+
+\section{Limitations}
+Several constraints should be noted when interpreting these findings:
+\begin{enumerate}
+    \item \textbf{Absence of true patient IDs}: The Bonn CSV provides recording identifiers (\texttt{idPerson}) rather than subject identifiers. Consequently, true leave-one-subject-out (LOSO) validation is impossible; recordings from the same individual may appear in different folds under random-recording CV. Our block-wise CV over contiguous file IDs acts as an unverified proxy and should not be interpreted as exact cross-patient generalisation.
+    \item \textbf{Single-channel, small-cohort data}: The Bonn dataset consists of single-channel segments from a small number of subjects, so results may not transfer directly to noisy clinical multi-channel scalp EEG.
+    \item \textbf{Fixed hyperparameters and training budget}: Classical models used fixed default or literature settings without nested grid search, and deep models were restricted to 20 epochs without data augmentation.
+\end{enumerate}
+
+\section{Conclusion and Future Work}
+Multi-domain feature extraction paired with Random Forest provides the strongest 5-class epilepsy EEG performance in our study, reaching $87.34 \pm 2.62\%$ accuracy and $87.29 \pm 2.58\%$ macro-F1 under leakage-free recording-grouped cross-validation---well above Raw+PCA ($69.75\%$) and a 1-D CNN ($77.73\%$). Majority voting across windows improves recording-level accuracy to $89.80\%$, while 3-class clinical grouping reaches $97.49\%$. Future work should evaluate this pipeline under true LOSO splits on multi-patient datasets containing explicit subject IDs, such as CHB-MIT~\cite{shoeb2010} or the Siena Scalp EEG database, and explore nested hyperparameter tuning and attention-based sequence models.
+
+\section*{Code Availability}
+The standalone MATLAB script \texttt{Main.m} and dataset configuration are available at \url{https://github.com/LokaVeeraSaiTeja/EEG_Epilepsy_Diagnosis_PatternRecognition}. Executing \texttt{Main.m} alongside \texttt{EEG\_Signal.csv} requires no user input and reproduces all tables, CSV outputs (\texttt{results\_summary.csv}, \texttt{loso\_loss.csv}, \texttt{final\_comparison.csv}), and figures using MATLAB with the Statistics and Machine Learning Toolbox (and Deep Learning Toolbox for CNN/CNN-BiLSTM).
+
+\begin{thebibliography}{9}
+\bibitem{andrzejak2001}
+R. G. Andrzejak, K. Lehnertz, F. Mormann, C. Rieke, P. David, and C. E. Elger, ``Indications of nonlinear deterministic and finite-dimensional structures in time series of brain electrical activity: Dependence on recording region and brain state,'' \emph{Phys. Rev. E}, vol. 64, no. 6, p. 061907, 2001.
+
+\bibitem{breiman2001}
+L. Breiman, ``Random forests,'' \emph{Mach. Learn.}, vol. 45, no. 1, pp. 5--32, 2001.
+
+\bibitem{peng2005}
+H. Peng, F. Long, and C. Ding, ``Feature selection based on mutual information: Criteria of max-dependency, max-relevance, and min-redundancy,'' \emph{IEEE Trans. Pattern Anal. Mach. Intell.}, vol. 27, no. 8, pp. 1226--1238, 2005.
+
+\bibitem{cortes1995}
+C. Cortes and V. Vapnik, ``Support-vector networks,'' \emph{Mach. Learn.}, vol. 20, no. 3, pp. 273--297, 1995.
+
+\bibitem{hjorth1970}
+B. Hjorth, ``EEG analysis based on time domain properties,'' \emph{Electroencephalogr. Clin. Neurophysiol.}, vol. 29, no. 3, pp. 306--310, 1970.
+
+\bibitem{bandt2002}
+C. Bandt and B. Pompe, ``Permutation entropy: A natural complexity measure for time series,'' \emph{Phys. Rev. Lett.}, vol. 88, no. 17, p. 174102, 2002.
+
+\bibitem{shoeb2010}
+A. Shoeb and J. Guttag, ``Application of machine learning to epileptic seizure detection,'' in \emph{Proc. 27th Int. Conf. Mach. Learn. (ICML)}, 2010, pp. 975--982.
+
+\bibitem{hochreiter1997}
+S. Hochreiter and J. Schmidhuber, ``Long short-term memory,'' \emph{Neural Comput.}, vol. 9, no. 8, pp. 1735--1780, 1997.
+
+\bibitem{subasi2007}
+A. Subasi, ``EEG signal classification using wavelet feature extraction and a mixture of expert model,'' \emph{Expert Syst. Appl.}, vol. 32, no. 4, pp. 1084--1093, 2007.
+\end{thebibliography}
+
+\appendix
+\section*{Individual Contributions}
+Table~\ref{tab:contrib} summarises each team member's responsibilities across implementation, experimentation, and reporting.
+
+\begin{table}[htbp]
+\centering
+\caption{Individual Team Member Contributions}
+\label{tab:contrib}
+\begin{tabular}{@{}lll@{}}
+\toprule
+\textbf{Team Member} & \textbf{Roll No.} & \textbf{Contributions} \\
+\midrule
+Dheeraj Allimalli & S20240020268 & Data loading, 50\%-overlapping windowing, recording-grouped CV, \\
+                  &              & leakage check, and block-wise pseudo-subject CV setup \\
+Loka Veera Sesha Sai Teja Gantasala & S20240020287 & Multi-domain 75-feature extraction pipeline (\texttt{db4} wavelet, \\
+                                    &              & spectral, fractal, entropy, ACF) and mRMR selection \\
+Lakshmi Kanth & S20240020291 & Classical classifiers, 1-D CNN and CNN-BiLSTM baselines, \\
+              &              & evaluation metrics, result tables, and figures \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\end{document}
