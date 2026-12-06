@@ -1,0 +1,4 @@
+Model,MacroF1_RandomCV,MacroF1_BlockCV,Loss_points
+Features+mRMR + RandomForest,87.64 ± 3.23,85.35 ± 2.19,2.28441073567949
+1-D CNN,75.34 ± 3.97,78.57 ± 4.79,-3.22434273944565
+CNN-BiLSTM,74.89 ± 1.64,74.05 ± 3.12,0.840670626913731
