@@ -8,6 +8,8 @@ Classifying EEG signals into 5 classes (A-E) from the Bonn epilepsy dataset usin
 - `Main.m` - full code, runs everything
 - `report/` - project report (PDF)
 - `figures/` - result plots
+- `results/` - result in csv files
+
 
 
 
