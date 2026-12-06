@@ -1,0 +1,16 @@
+Features,Classifier,Accuracy,MacroF1
+Raw+PCA,kNN,35.43 ± 6.78,33.03 ± 7.04
+Raw+PCA,NaiveBayes,56.57 ± 4.74,55.82 ± 4.72
+Raw+PCA,LDA,30.94 ± 1.30,31.68 ± 1.07
+Raw+PCA,SVM,69.14 ± 3.80,69.02 ± 3.75
+Raw+PCA,RandomForest,69.69 ± 4.62,69.26 ± 4.72
+Features,kNN,84.40 ± 2.67,84.21 ± 2.75
+Features,NaiveBayes,76.86 ± 3.38,75.09 ± 3.98
+Features,LDA,82.66 ± 2.01,82.53 ± 2.02
+Features,SVM,86.20 ± 2.71,86.22 ± 2.59
+Features,RandomForest,86.91 ± 2.69,86.84 ± 2.68
+Features+mRMR,kNN,81.97 ± 1.99,81.83 ± 2.00
+Features+mRMR,NaiveBayes,77.51 ± 3.13,76.05 ± 3.64
+Features+mRMR,LDA,81.03 ± 2.91,80.97 ± 2.90
+Features+mRMR,SVM,84.23 ± 3.23,84.31 ± 3.22
+Features+mRMR,RandomForest,87.69 ± 3.23,87.64 ± 3.23
