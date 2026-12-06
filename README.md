@@ -22,6 +22,7 @@ Best model: hand-crafted features + Random Forest, **87.34% accuracy** and **87.
 
 ## Team
 
-- Dheeraj Allimalli ([@Dheeraj-Allimalli](https://github.com/Dheeraj-Allimalli))
+- Allimalli Dheeraj siva sai suresh
+- ([@Dheeraj-Allimalli](https://github.com/Dheeraj-Allimalli))
 - Loka Veera Sesha Sai Teja ([@LokaVeeraSaiTeja](https://github.com/LokaVeeraSaiTeja))
 - Lakshmi Kanth ([@lakshmikanthreddyj2006](https://github.com/lakshmikanthreddyj2006))
